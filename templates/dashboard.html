@@ -1752,8 +1752,10 @@ function renderGuildCard(team, accs, logs, statsData){
         ${botChipsHtml ? `<div class="gc-bots-row">${botChipsHtml}</div>` : ""}
         ${latestMsg ? `<div class="gc-feed-line"><i></i><span>${esc(latestMsg)}</span></div>` : ""}
         <div class="gc-bar-actions">
+            <button type="button" class="gc-pill-btn emerald" onclick="setGuildPlay('${sqKey}','start')"><i class="fa-solid fa-play"></i>Start Play</button>
+            <button type="button" class="gc-pill-btn" onclick="setGuildPlay('${sqKey}','stop')"><i class="fa-solid fa-pause"></i>Stop Play</button>
             <button type="button" class="gc-pill-btn accent" onclick="restartGuild('${sqKey}')"><i class="fa-solid fa-rotate"></i>Restart</button>
-            <button type="button" class="gc-pill-btn" onclick="togglePauseGuild('${sqKey}')"><i class="fa-solid ${isPaused ? "fa-play" : "fa-pause"}"></i>${isPaused ? "Resume" : "Pause"}</button>
+            <button type="button" class="gc-pill-btn" onclick="joinGuild('${sqKey}')"><i class="fa-solid fa-users"></i>Join Clan</button>
             <button type="button" class="gc-pill-btn" onclick="showGuildDetails('${sqKey}')"><i class="fa-solid fa-sliders"></i>Details</button>
             <button type="button" class="gc-pill-btn emerald" onclick="showSquadInfo('${sqKey}','${escAttr(clanId)}')"><i class="fa-solid fa-id-card"></i>Squad</button>
             <button type="button" class="gc-pill-btn del-ic" title="Delete Squad" onclick="deleteGuild('${sqKey}')"><i class="fa-solid fa-trash"></i></button>
@@ -1894,15 +1896,38 @@ async function restartGuild(groupId){
     }catch(e){ toast("Restart failed", "error"); }
 }
 
-async function togglePauseGuild(groupId){
+async function setGuildPlay(groupId, action){
     const team = _findSquad(groupId);
     if(!team) return;
     const gid = String(team.group_id || team.clan_id || groupId);
     try{
-        await fetch("/api/team/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({group_id: gid, action: "toggle_pause"})});
-        toast("Updated Squad #" + gid, "info");
+        const r = await fetch("/api/team/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({group_id: gid, action})});
+        const d = await r.json();
+        if(!d.ok) throw new Error(d.error || "Action failed");
+        toast((action === "start" || action === "resume") ? "Starting play for Squad #" + gid : "Play stopped for Squad #" + gid, "info");
         setTimeout(loadBots, 600);
-    }catch(e){ toast("Action failed", "error"); }
+    }catch(e){ toast(e.message || "Action failed", "error"); }
+}
+
+async function joinGuild(groupId){
+    const team = _findSquad(groupId);
+    if(!team) return;
+    const gid = String(team.group_id || team.clan_id || groupId);
+    const ok = await uiConfirm({
+        eyebrow: "Clan Control",
+        title: "Join Clan · Squad #" + gid,
+        message: "Send a clan join request for every account saved in this squad?",
+        confirmText: "Join Clan",
+        icon: "fa-users"
+    });
+    if(!ok) return;
+    try{
+        const r = await fetch("/api/team/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({group_id: gid, action: "join_clan"})});
+        const d = await r.json();
+        if(!d.ok) throw new Error(d.error || "Clan join failed");
+        toast("Clan requests sent for " + d.affected + " account(s)", "success");
+        setTimeout(loadBots, 700);
+    }catch(e){ toast(e.message || "Clan join failed", "error"); }
 }
 
 async function deleteGuild(groupId){
@@ -1972,7 +1997,8 @@ function showGuildDetails(groupId){
         </div>
         <div class="dtl-bar">
             <button type="button" class="dtl-bar-btn emerald" onclick="refreshClanLive('${escAttr(clanId)}','${escAttr(team.region || "BD")}',this).then(()=>showGuildDetails('${escAttr(gid)}'))"><i class="fa-solid fa-arrows-rotate"></i>Sync Live</button>
-            <button type="button" class="dtl-bar-btn" onclick="togglePauseGuild('${escAttr(gid)}');closeDetailsModal()"><i class="fa-solid ${allPaused ? "fa-play" : "fa-pause"}"></i>${allPaused ? "Resume" : "Pause"}</button>
+            <button type="button" class="dtl-bar-btn emerald" onclick="setGuildPlay('${escAttr(gid)}','start');closeDetailsModal()"><i class="fa-solid fa-play"></i>Start Play</button>
+            <button type="button" class="dtl-bar-btn" onclick="setGuildPlay('${escAttr(gid)}','stop');closeDetailsModal()"><i class="fa-solid fa-pause"></i>Stop Play</button>
             <button type="button" class="dtl-bar-btn gold" onclick="closeDetailsModal();restartGuild('${escAttr(gid)}')"><i class="fa-solid fa-rotate"></i>Restart</button>
         </div>
         <div class="dtl-bots">
