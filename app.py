@@ -3331,6 +3331,12 @@ def _restart_team_accounts(t: dict) -> int:
         u = str(a.get("uid") or "")
         aid = str(a.get("account_id") or "")
         pwd = str(a.get("password") or "")
+        # A manual Start/Restart is an explicit override of a previous pause.
+        if u or aid:
+            try:
+                bot_state.toggle_pause(u or aid, False)
+            except Exception:
+                pass
         resolved = bot_state._resolve_uid(u or aid)
         for k in {u, aid, resolved, bot_state.game_to_auth_id.get(resolved)}:
             if not k:
@@ -3378,7 +3384,12 @@ async def api_team_action(request):
         affected = 0
         for t in target_teams:
             accs = t.get("accounts", [])
-            if action in ("pause", "resume", "toggle_pause", "stop", "start"):
+            # Start Play is deliberately forceful: clear pause state, cancel stale
+            # workers/matches, and create one fresh worker per saved account.
+            if action == "start":
+                affected += _restart_team_accounts(t)
+                continue
+            if action in ("pause", "resume", "toggle_pause", "stop"):
                 if action == "toggle_pause":
                     all_paused = all(
                         bot_state.is_paused(str(a.get("uid") or a.get("account_id") or ""))
@@ -4384,8 +4395,43 @@ async def main():
                     bot_state.account_workers[uid] = task
                     print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
 
+    # Keep squad workers alive if an account loop exits unexpectedly.
+    # The supervisor never restarts an intentionally paused account.
     while True:
-        await asyncio.sleep(3600)
+        try:
+            for team in load_all_team_files():
+                gid = str(team.get("group_id") or team.get("clan_id") or "default")
+                reg = str(team.get("region") or "BD").upper()
+                clan = str(team.get("clan_id") or "")
+                accounts = team.get("accounts", [])
+                if not accounts:
+                    continue
+                br_engine.set_group_expected_bots(gid, len(accounts))
+                for account in accounts:
+                    uid = str(account.get("uid") or account.get("account_id") or "").strip()
+                    password = str(account.get("password") or "").strip()
+                    if not uid or not password or bot_state.is_paused(uid):
+                        continue
+                    resolved = bot_state._resolve_uid(uid)
+                    worker = bot_state.account_workers.get(uid) or bot_state.account_workers.get(resolved)
+                    if worker is not None and not worker.done():
+                        continue
+                    bot_state.account_workers.pop(uid, None)
+                    bot_state.account_workers.pop(resolved, None)
+                    try:
+                        br_engine.reset_team_search_state(gid)
+                    except Exception:
+                        pass
+                    task = asyncio.create_task(br_engine.account_loop_guest(
+                        uid, password, region_override=reg,
+                        clan_override=clan or None, group_id=gid
+                    ))
+                    bot_state.account_workers[uid] = task
+                    bot_state.update_status(resolved, "CONNECTING", 0)
+                    bot_state.log(f"[SQUAD] Recovered stopped worker {uid} in squad #{gid}", "warning")
+        except Exception as supervisor_error:
+            bot_state.log(f"[SQUAD] Worker supervisor: {supervisor_error}", "error")
+        await asyncio.sleep(10)
 
 
 if __name__ == "__main__":
