@@ -3362,7 +3362,7 @@ async def api_team_action(request):
         group_id = str(body.get("group_id") or "").strip()
         clan_id = str(body.get("clan_id") or "").strip()
         action = str(body.get("action") or "").strip().lower()
-        if action not in ("pause", "resume", "toggle_pause", "restart"):
+        if action not in ("pause", "resume", "toggle_pause", "stop", "start", "restart", "join_clan"):
             return aiohttp.web.json_response({"ok": False, "error": "Invalid action"})
         target_teams = []
         for t in load_all_team_files():
@@ -3378,7 +3378,7 @@ async def api_team_action(request):
         affected = 0
         for t in target_teams:
             accs = t.get("accounts", [])
-            if action in ("pause", "resume", "toggle_pause"):
+            if action in ("pause", "resume", "toggle_pause", "stop", "start"):
                 if action == "toggle_pause":
                     all_paused = all(
                         bot_state.is_paused(str(a.get("uid") or a.get("account_id") or ""))
@@ -3386,20 +3386,66 @@ async def api_team_action(request):
                     ) if accs else False
                     new_state = not all_paused
                 else:
-                    new_state = (action == "pause")
+                    new_state = (action in ("pause", "stop"))
                 for a in accs:
                     u = str(a.get("uid") or a.get("account_id") or "")
                     if u:
                         bot_state.toggle_pause(u, new_state)
                         affected += 1
                 if not new_state:
+                    # Resume matchmaking for this squad. A paused worker normally
+                    # remains alive, but recover accounts whose worker exited while
+                    # the squad was paused so Start Play works after any idle period.
                     try:
                         tgid = str(t.get("group_id") or t.get("clan_id") or "default")
-                        br_engine.reset_team_search_state(tgid)
+                        br_engine.resume_team_search_state(tgid)
                     except Exception:
-                        pass
+                        tgid = str(t.get("group_id") or t.get("clan_id") or "default")
+                    for a in accs:
+                        u = str(a.get("uid") or a.get("account_id") or "").strip()
+                        pwd = str(a.get("password") or "").strip()
+                        if not u or not pwd:
+                            continue
+                        resolved = bot_state._resolve_uid(u)
+                        worker = bot_state.account_workers.get(u) or bot_state.account_workers.get(resolved)
+                        if worker is not None and not worker.done():
+                            continue
+                        # Remove stale worker references before creating a replacement.
+                        bot_state.account_workers.pop(u, None)
+                        bot_state.account_workers.pop(resolved, None)
+                        task = asyncio.create_task(br_engine.account_loop_guest(
+                            u, pwd,
+                            region_override=str(t.get("region") or "BD").upper(),
+                            clan_override=str(t.get("clan_id") or "") or None,
+                            group_id=tgid,
+                        ))
+                        bot_state.account_workers[u] = task
+                        bot_state.update_status(resolved, "CONNECTING", 0)
+                        affected += 1
             elif action == "restart":
                 affected += _restart_team_accounts(t)
+            elif action == "join_clan":
+                clan_target = str(t.get("clan_id") or clan_id or "").strip()
+                if not clan_target:
+                    continue
+                for a in accs:
+                    token = str(a.get("jwt_token") or a.get("token") or a.get("access_token") or "").strip()
+                    if not token:
+                        continue
+                    ok, msg = await join_clan(
+                        token,
+                        clan_target,
+                        region=str(t.get("region") or "BD").upper(),
+                        server_url=a.get("server_url"),
+                        release_version=a.get("release_version") or "OB56",
+                    )
+                    affected += 1 if ok else 0
+                    bot_state.log(
+                        f"[SQUAD {t.get('group_id') or clan_target}] Clan join {'sent' if ok else 'failed'} for {a.get('uid')}: {msg}",
+                        "success" if ok else "error",
+                    )
+        if action == "join_clan" and affected == 0:
+            return aiohttp.web.json_response({"ok": False, "affected": 0, "error": "No saved account tokens were available or clan join failed"})
         return aiohttp.web.json_response({"ok": True, "affected": affected})
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})

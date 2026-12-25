@@ -765,6 +765,16 @@ def reset_team_search_state(group_id: Optional[str]=None):
     ts['server_in_match_hold'] = False
     return ts
 
+
+def resume_team_search_state(group_id: Optional[str]=None):
+    """Clear stale matchmaking stop/cooldown flags before a squad resumes."""
+    ts = reset_team_search_state(group_id)
+    ts['searching'] = False
+    ts['search_started_at'] = None
+    ts['queue_acked'] = False
+    ts['server_in_match_hold'] = False
+    return ts
+
 async def _trigger_squad_restart(ts: dict, reason: str='Squad restart', rotate_leader: bool=False):
     peers_snap = []
     async with ts['lock']:
